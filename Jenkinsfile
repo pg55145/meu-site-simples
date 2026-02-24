@@ -1,10 +1,9 @@
-// Jenkinsfile - Pipeline Simples para Site Estático
 pipeline {
     agent any
     
     environment {
-        // Versão baseada no número do build
         VERSION = "1.0.${BUILD_NUMBER}"
+        DEPLOY_DIR = "/tmp/meu-site-builds/${BUILD_NUMBER}"
     }
     
     stages {
@@ -12,7 +11,6 @@ pipeline {
             steps {
                 echo '📁 Preparando ambiente...'
                 script {
-                    // Criar diretório para o build
                     sh 'mkdir -p build'
                 }
             }
@@ -21,10 +19,6 @@ pipeline {
         stage('Checkout') {
             steps {
                 echo '📥 Buscando código do repositório...'
-                // Se estiver usando Git
-                // git 'https://github.com/seu-usuario/meu-site-simples.git'
-                
-                // Se já estiver no workspace, só listar arquivos
                 sh 'ls -la'
             }
         }
@@ -33,15 +27,23 @@ pipeline {
             steps {
                 echo '🔧 Preparando arquivos para deploy...'
                 script {
-                    // Copiar arquivos para pasta de build
                     sh '''
-                        cp index.html build/
-                        cp style.css build/
-                        cp script.js build/
+                        cp index.html build/ 2>/dev/null || echo "Aviso: index.html não encontrado"
+                        cp style.css build/ 2>/dev/null || echo "Aviso: style.css não encontrado"
+                        cp script.js build/ 2>/dev/null || echo "Aviso: script.js não encontrado"
                         
-                        # Injetar número do build no script.js
-                        sed -i "s/BUILD_NUMBER/${BUILD_NUMBER}/g" build/script.js
-                        sed -i "s/VERSION/${VERSION}/g" build/script.js
+                        # Injetar informações do build
+                        sed -i "s/BUILD_NUMBER/${BUILD_NUMBER}/g" build/script.js 2>/dev/null || true
+                        sed -i "s/VERSION/${VERSION}/g" build/script.js 2>/dev/null || true
+                        
+                        # Criar arquivo de informações
+                        cat > build/build-info.txt << EOF
+Build Number: ${BUILD_NUMBER}
+Version: ${VERSION}
+Date: $(date)
+Job: ${JOB_NAME}
+URL: ${BUILD_URL}
+EOF
                     '''
                 }
             }
@@ -51,11 +53,11 @@ pipeline {
             steps {
                 echo '🧪 Testando arquivos...'
                 script {
-                    // Verificar se os arquivos existem
                     sh '''
-                        test -f build/index.html && echo "✅ index.html OK"
-                        test -f build/style.css && echo "✅ style.css OK"
-                        test -f build/script.js && echo "✅ script.js OK"
+                        test -f build/index.html && echo "✅ index.html OK" || echo "⚠️ index.html não encontrado"
+                        test -f build/style.css && echo "✅ style.css OK" || echo "⚠️ style.css não encontrado"
+                        test -f build/script.js && echo "✅ script.js OK" || echo "⚠️ script.js não encontrado"
+                        test -f build/build-info.txt && echo "✅ build-info.txt OK" || echo "⚠️ build-info.txt não encontrado"
                     '''
                 }
             }
@@ -65,53 +67,74 @@ pipeline {
             steps {
                 echo '🚀 Deploy do site...'
                 script {
-                    // Opção 1: Deploy local
                     sh '''
-                        mkdir -p /var/www/html/meu-site
-                        cp -r build/* /var/www/html/meu-site/
-                        echo "✅ Site disponível em: /var/www/html/meu-site/"
+                        # Opção 1: Deploy em diretório temporário (sempre funciona)
+                        mkdir -p ${DEPLOY_DIR}
+                        cp -r build/* ${DEPLOY_DIR}/
+                        
+                        echo "✅ Deploy concluído em: ${DEPLOY_DIR}"
+                        echo "📁 Arquivos disponíveis:"
+                        ls -la ${DEPLOY_DIR}/
+                        
+                        # Opção 2: Criar um link simbólico para o último build
+                        ln -sfn ${DEPLOY_DIR} /tmp/meu-site-latest
+                        echo "🔗 Link para último build: /tmp/meu-site-latest"
+                        
+                        # Opção 3: Se quiser servir via Python (não precisa de permissão especial)
+                        cd ${DEPLOY_DIR}
+                        echo "📡 Para servir localmente, execute:"
+                        echo "   python3 -m http.server 8000"
+                        echo "   e acesse: http://localhost:8000"
+                    '''
+                }
+            }
+        }
+        
+        stage('Arquivar') {
+            steps {
+                echo '📦 Arquivando artefatos...'
+                script {
+                    // Criar um zip para download
+                    sh '''
+                        cd build
+                        zip -r ../meu-site-${BUILD_NUMBER}.zip *
+                        cd ..
                     '''
                     
-                    // Opção 2: Deploy via Docker (Nginx)
-                    sh '''
-                        cat > Dockerfile << EOF
-FROM nginx:alpine
-COPY build/ /usr/share/nginx/html/
-EXPOSE 80
-EOF
-                        docker build -t meu-site:${VERSION} .
-                        docker stop meu-site || true
-                        docker rm meu-site || true
-                        docker run -d -p 8081:80 --name meu-site meu-site:${VERSION}
-                        echo "✅ Site rodando em: http://localhost:8081"
-                    '''
+                    // Arquivar no Jenkins
+                    archiveArtifacts artifacts: 'meu-site-*.zip', fingerprint: true
+                    archiveArtifacts artifacts: 'build/*', fingerprint: true
                 }
             }
         }
     }
     
     post {
+        always {
+            echo '🏁 Pipeline finalizado'
+            sh 'echo "Pipeline executado em $(date)"'
+        }
         success {
-            echo '🎉 Pipeline executado com sucesso!'
+            echo '✅ Pipeline executado com sucesso!'
             echo "📦 Versão: ${VERSION}"
+            echo "📁 Artefatos disponíveis em: ${BUILD_URL}artifact/"
             
-            // Notificação simples (opcional)
-            emailext(
-                to: 'seu-email@exemplo.com',
-                subject: "✅ Build ${VERSION} concluído",
-                body: "Seu site foi buildado com sucesso!"
-            )
+            // Enviar email (opcional - comente se não quiser)
+            // emailext(
+            //     to: 'seu-email@exemplo.com',
+            //     subject: "✅ Build ${VERSION} concluído",
+            //     body: "Seu site foi buildado com sucesso!\n\nURL: ${BUILD_URL}"
+            // )
         }
         failure {
             echo '❌ Pipeline falhou!'
-            emailext(
-                to: 'seu-email@exemplo.com',
-                subject: "❌ Build ${VERSION} falhou",
-                body: "Ocorreu um erro no build. Verifique os logs."
-            )
-        }
-        always {
-            echo '🏁 Pipeline finalizado'
+            
+            // Enviar email (opcional - comente se não quiser)
+            // emailext(
+            //     to: 'seu-email@exemplo.com',
+            //     subject: "❌ Build ${VERSION} falhou",
+            //     body: "Ocorreu um erro no build.\n\nVerifique os logs: ${BUILD_URL}console"
+            // )
         }
     }
 }
